@@ -21,10 +21,14 @@
  *
  * One class is scored per pass over the image: the PC sends the drawing ten
  * times (class 0..9), so there is no divider and no attention-sum register.
- * Only the window of the current token is stored, written in place.
+ * Only 15 pixels of the current window are stored.
  *
- * Schedule per token: the conv takes 4 channels x 16 positions x 9 taps = 576
- * clocks, then the transformer works in slots of 18 clocks: while the
+ * Streaming conv: the window arrives row by row.  When pixel (oy+2, ox+2)
+ * arrives, the 3x3 neighbourhood of output (oy, ox) sits at fixed places
+ * 6 dy + dx of a 15-bit shift register, so no window store and no address
+ * multiplexer are needed.  4 channels x 9 taps take 36 clocks, well inside the
+ * 174 clocks before the next pixel.  After the window's last pixel the 16
+ * features go to the transformer, which works in slots of 18 clocks: while the
  * shift-multiplexer MAC adds channel j (clock 0), the embedding unit builds h
  * for channel j+1 (clock 0: row position, 1: column position, 2..17: one
  * feature each).  9 outputs x 16 channels + 1 = 145 slots = 2610 clocks.  A
@@ -48,11 +52,11 @@ module mvit_core (
     localparam VS  = 3;   // value shift
     localparam HK  = 8;   // PWL activation knee
     localparam HMAX = 15;  // PWL activation ceiling
-    localparam WEB = 4;   // embedding weight bits
-    localparam PB  = 5;   // position embedding bits
+    localparam WEB = 3;   // embedding weight bits
+    localparam PB  = 4;   // position embedding bits
     localparam BB  = 4;   // bias bits
     localparam BCB = 3;   // class bias bits
-    localparam HAW = 7;   // embedding sum bits (-44..24)
+    localparam HAW = 7;   // embedding sum bits (-36..19)
     localparam ACW = 13;   // MAC accumulator bits
     localparam ZW  = 11;   // z' = 1.5 (b + G.v) bits
     localparam LW  = 19;   // logit bits
@@ -69,13 +73,15 @@ module mvit_core (
     reg         fill;             // first slot of a token: only the embedding unit runs
     reg  [3:0]  cl;               // class of this pass
     reg         pass_on;          // pixels of a pass are coming
-    reg  [5:0]  kp;               // pixel of the window being received, 0..35
+    reg  [2:0]  wr, wc;           // row / column of the next window pixel, 0..5
     reg  [3:0]  tin;              // token being received
-    reg  [35:0] wbuf;             // window: written by address, read by the conv
-    reg  [15:0] pbuf;             // its 16 binary features (the token)
-    reg         cv_on;            // convolving
+    reg  [14:0] sreg;             // last 15 pixels: sreg[14] newest
+    reg  [15:0] fbuf;             // features of the window being received
+    reg  [15:0] pbuf;             // features of the token being computed
+    reg         cv_on;            // convolving one output position
+    reg         cv_tok;           // the last position of a window: start the transformer after it
+    reg  [1:0]  qy, qx;           // pooled cell of that position (oy >> 1, ox >> 1)
     reg  [1:0]  ck;               // conv channel
-    reg  [3:0]  cp;               // conv position {oy, ox} in the patch
     reg  [1:0]  dy, dx;           // tap
     reg  signed [CAW-1:0] cacc;   // conv sum in progress
     reg  [3:0]  tok;              // its index
@@ -114,18 +120,29 @@ module mvit_core (
                    .gw(gw), .bc(bc), .cw(cw), .cb(cb));
 
     // ------------------------- local representation: 3x3 conv, sgn, OR pool
-    // window pixel (oy + dy, ox + dx): index 6 * row + col
-    wire [2:0] crow = {1'b0, cp[3:2]} + {1'b0, dy};
-    wire [2:0] ccol = {1'b0, cp[1:0]} + {1'b0, dx};
-    wire [5:0] cidx = {crow, 2'b00} + {1'b0, crow, 1'b0} + {3'b000, ccol};
-    wire       cpix = wbuf[cidx];
+    // pixel (oy + dy, ox + dx) is 6 (2 - dy) + (2 - dx) pixels older than the
+    // newest one, (oy + 2, ox + 2): it sits at sreg[6 dy + dx]
+    reg cpix;
+    always @* begin
+        case ({dy, dx})
+            4'b0000: cpix = sreg[0];
+            4'b0001: cpix = sreg[1];
+            4'b0010: cpix = sreg[2];
+            4'b0100: cpix = sreg[6];
+            4'b0101: cpix = sreg[7];
+            4'b0110: cpix = sreg[8];
+            4'b1000: cpix = sreg[12];
+            4'b1001: cpix = sreg[13];
+            default: cpix = sreg[14];
+        endcase
+    end
     wire       tap0 = (dy == 2'd0) && (dx == 2'd0);
     wire       tapl = (dy == 2'd2) && (dx == 2'd2);
     wire signed [CAW-1:0] cbase = tap0 ? $signed({{(CAW-CBB){cb[CBB-1]}}, cb}) : cacc;
     wire signed [CAW-1:0] cacc_n = cbase + (cpix ? $signed({{(CAW-CWB){cw[CWB-1]}}, cw}) : {CAW{1'b0}});
     wire       cfire = tapl && !cacc_n[CAW-1] && (cacc_n != {CAW{1'b0}});   // sgn: conv > 0
-    wire [3:0] fidx  = {ck, cp[3], cp[1]};                                 // ch*4 + qy*2 + qx
-    wire       cv_last = tapl && (cp == 4'hf) && (ck == 2'd3);
+    wire [3:0] fidx  = {ck, qy[1], qx[1]};                                 // ch*4 + qy*2 + qx
+    wire       cv_last = tapl && (ck == 2'd3);                             // end of this position
 
     // ----------------------------------------- embedding unit (PWL activation)
     wire [4:0] pxc = c - 5'd2;
@@ -174,21 +191,24 @@ module mvit_core (
     wire signed [ZW-1:0] z_n = z_pwl ? (z + z_half) : $signed(zsum[ZW:1]);
 
     wire pix_ok   = pix_stb && pass_on;
-    wire tok_load = pix_ok && (kp == 6'd35);
+    wire tok_load = pix_ok && (wr == 3'd5) && (wc == 3'd5);
+    wire cv_go    = pix_ok && wr[2:1] != 2'b00 && wc[2:1] != 2'b00;      // row >= 2 and column >= 2
 
     always @(posedge clk) begin
         // data registers: no reset needed
-        // The window is written in place.  The conv visits positions row by row
-        // (4 channels x 9 taps each), so the row oy is read during clocks
-        // 144 oy .. 144 oy + 143, and its first pixel (6 oy) is only overwritten
-        // by the next token after (6 oy + 1) UART bit times (>= 174 clocks each).
-        if (pix_ok) wbuf[kp] <= pix;
-        if (tok_load) begin
-            tok  <= tin;
-            pbuf <= 16'd0;
-        end else if (cv_on) begin
+        if (pix_ok) sreg <= {pix, sreg[14:1]};
+        if (cv_go) begin
+            qy <= wr[1:0] - 2'd2;                     // oy = wr - 2, ox = wc - 2
+            qx <= wc[1:0] - 2'd2;
+        end
+        if (tok_load) tok <= tin;
+        if (cv_on) begin
             cacc <= cacc_n;
-            if (cfire) pbuf[fidx] <= 1'b1;
+            if (cfire) fbuf[fidx] <= 1'b1;
+            if (cv_last && cv_tok) begin
+                pbuf <= fbuf | (cfire ? (16'd1 << fidx) : 16'd0);
+                fbuf <= 16'd0;
+            end
         end
         if (tok_on) begin
             hacc <= hacc_n;
@@ -204,19 +224,22 @@ module mvit_core (
             tok_on  <= 1'b0;
             fill    <= 1'b0;
             pass_on <= 1'b0;              // ignore pixels until the first pass header
-            kp      <= 6'd0;
+            wr <= 3'd0; wc <= 3'd0;
             tin     <= 4'd0;
             cv_on   <= 1'b0;
-            ck <= 2'd0; cp <= 4'd0; dy <= 2'd0; dx <= 2'd0;
+            cv_tok  <= 1'b0;
+            fbuf    <= 16'd0;
+            ck <= 2'd0; dy <= 2'd0; dx <= 2'd0;
             cl      <= 4'd0;
             o <= 4'd0; j <= 4'd0; c <= 5'd0;
         end else begin
             if (start) begin
                 pass_on <= 1'b1;
-                kp  <= 6'd0;
+                wr <= 3'd0; wc <= 3'd0;
                 tin <= 4'd0;
             end else if (pix_ok) begin
-                kp <= tok_load ? 6'd0 : kp + 6'd1;
+                wc <= (wc == 3'd5) ? 3'd0 : wc + 3'd1;
+                if (wc == 3'd5) wr <= (wr == 3'd5) ? 3'd0 : wr + 3'd1;
                 if (tok_load) begin
                     tin <= tin + 4'd1;
                     if (tin == 4'hf) pass_on <= 1'b0;   // the rest are padding bits
@@ -224,11 +247,12 @@ module mvit_core (
             end
             if (tok_load && tin == 4'd0)
                 cl <= cls;                            // the previous pass has finished long ago
-            if (tok_load) begin
-                cv_on <= 1'b1;
-                ck <= 2'd0; cp <= 4'd0; dy <= 2'd0; dx <= 2'd0;
+            if (cv_go) begin
+                cv_on  <= 1'b1;
+                cv_tok <= tok_load;
+                ck <= 2'd0; dy <= 2'd0; dx <= 2'd0;
             end else if (cv_on) begin
-                // tap (dx fastest, then dy), then channel, then position
+                // tap (dx fastest, then dy), then channel
                 if (dx != 2'd2) dx <= dx + 2'd1;
                 else begin
                     dx <= 2'd0;
@@ -236,12 +260,11 @@ module mvit_core (
                     else begin
                         dy <= 2'd0;
                         ck <= ck + 2'd1;
-                        if (ck == 2'd3) cp <= cp + 4'd1;
                     end
                 end
+                if (cv_last) cv_on <= 1'b0;
             end
-            if (cv_on && cv_last) begin
-                cv_on  <= 1'b0;
+            if (cv_on && cv_last && cv_tok) begin
                 tok_on <= 1'b1;
                 fill   <= 1'b1;
                 o <= 4'd0; j <= 4'd0; c <= 5'd0;

@@ -63,7 +63,10 @@ def augment(x):
 
 
 NC = int(os.environ.get('NC', 4))   # conv channels
-BIN = int(os.environ.get('BIN', 1))  # hard sgn forward from the start (PWL sigmoid gradient)
+BIN = int(os.environ.get('BIN', 1))
+WEM = int(os.environ.get('WEM', 8))    # We in -WEM..WEM-1
+PBM = int(os.environ.get('PBM', 16))   # R, C in -PBM..PBM-1
+POS = int(os.environ.get('POS', 1))    # 0: no position embedding (MobileViT style), R carries a channel bias  # hard sgn forward from the start (PWL sigmoid gradient)
 
 
 def tokens(fm):                                      # [B,NC,8,8] pooled -> [B,16 tokens,4*NC]
@@ -122,7 +125,7 @@ def qparams(quant):
     if not quant:
         return {k: v for k, v in P.items()}
     return {'Wc': rnd(P['Wc'], -4, 3), 'bc': rnd(P['bc'], -8, 7),
-            'We': rnd(P['We'], -8, 7), 'R': rnd(P['R'], -16, 15), 'C': rnd(P['C'], -16, 15),
+            'We': rnd(P['We'], -WEM, WEM - 1), 'R': rnd(P['R'], -PBM, PBM - 1), 'C': rnd(P['C'], -PBM, PBM - 1),
             'u': pow2(P['u'], 4), 'su': rnd(P['su'], -128, 127), 'M': pow2(P['M'], 4),
             'bv': rnd(P['bv'], -128, 127), 'G': pow2(P['G'], 5), 'b': rnd(P['b'], -32, 31), 'alpha': P['alpha']}
 
@@ -130,6 +133,8 @@ def qparams(quant):
 def forward(img, q, quant):
     p = tokens(local(img, q, quant))
     pos = (q['R'][:, None, :] + q['C'][None, :, :]).reshape(16, 16)
+    if not POS:
+        pos = q['R'][0][None, :].expand(16, 16)
     e = p @ q['We'].T + pos                          # [B,16,16]
     h = pwl_act(e) if quant else torch.where(e < HK, F.relu(e), HK + (e - HK) / 4).clamp(max=HMAX)
     a = h @ q['u'] + q['su']                         # [B,16]
@@ -188,6 +193,8 @@ for ep in range(EP_F + EP_Q):
 for k in P: P[k].data = bestP[k]
 with torch.no_grad():
     q = qparams(True)
+if not POS:
+    q['R'] = q['R'][0][None, :].expand(4, 16).clone(); q['C'] = torch.zeros_like(q['C'])
 out = {k: (q[k].round().long().tolist() if q[k].numel() > 1 else int(q[k].round().item()))
        for k in ('Wc', 'bc', 'We', 'R', 'C', 'u', 'su', 'M', 'bv', 'G', 'b')}
 out.update(SS=SS, VS=VS, HK=HK, HMAX=HMAX, NC=NC)
