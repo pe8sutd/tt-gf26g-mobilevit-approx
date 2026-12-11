@@ -202,7 +202,8 @@ module mvit_core (
             qx <= wc[1:0] - 2'd2;
         end
         if (tok_load) tok <= tin;
-        if (cv_on) begin
+        if (start) fbuf <= 16'd0;                      // a pass header: start clean
+        else if (cv_on) begin
             cacc <= cacc_n;
             if (cfire) fbuf[fidx] <= 1'b1;
             if (cv_last && cv_tok) begin
@@ -228,7 +229,6 @@ module mvit_core (
             tin     <= 4'd0;
             cv_on   <= 1'b0;
             cv_tok  <= 1'b0;
-            fbuf    <= 16'd0;
             ck <= 2'd0; dy <= 2'd0; dx <= 2'd0;
             cl      <= 4'd0;
             o <= 4'd0; j <= 4'd0; c <= 5'd0;
