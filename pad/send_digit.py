@@ -22,8 +22,15 @@ SEVEN = ["................", "................", "...##########...", "...#######
 
 
 def frame(img):
-    px = [img[4 * (t // 4) + k // 4][4 * (t % 4) + k % 4] for t in range(16) for k in range(16)] + [0, 0, 0]
-    body = bytes(sum(px[n + m] << (m + 1) for m in range(7)) for n in range(0, 259, 7))
+    """Ten passes: header 1 | class << 1, then 83 bytes of 7 pixels << 1 (each token's 6x6 window)."""
+    px = []
+    for t in range(16):
+        for wy in range(6):
+            for wx in range(6):
+                r, c = 4 * (t // 4) - 1 + wy, 4 * (t % 4) - 1 + wx
+                px.append(img[r][c] if 0 <= r < 16 and 0 <= c < 16 else 0)
+    px += [0] * 5
+    body = bytes(sum(px[n + m] << (m + 1) for m in range(7)) for n in range(0, 581, 7))
     return b"".join(bytes([1 | c << 1]) + body for c in range(10))
 
 
