@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Approximate Tiny ViT digit pad</title>
+<title>Approximate Tiny MobileViT digit pad</title>
 <meta name="claude:search" content="A drawing pad for an approximate tiny Vision Transformer chip (multiplexer multiplies, piecewise-linear activation and softmax) that recognises handwritten digits. Draw a digit; the page cuts it into 16 patches, shows attention shading, class scores, a 7-segment display and the UART bytes, and can talk to the Tiny Tapeout chip over Web Serial.">
 <style>
 :root{--bg:#eef0ec;--card:#fafbf8;--ink:#1b2220;--mute:#5d6762;--line:#cfd5cd;--acc:#1f5fbf;--heat:31,95,191;--seg:#e2432a;--off:#2b2422;--panel:#161211;--grid:#e0e4dd}
@@ -17,7 +17,7 @@ h2{font-size:14px;font-weight:600;margin:0 0 6px}button{font:inherit;padding:8px
 button.main{background:var(--acc);border-color:var(--acc);color:var(--bg)}button:disabled{opacity:.45;cursor:default}button:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}.two{display:flex;gap:20px;flex-wrap:wrap}
 .disp{background:var(--panel);border-radius:8px;padding:14px 20px;width:120px}.disp polygon{fill:var(--off)}.disp .on{fill:var(--seg)}.disp circle{fill:var(--off)}.disp circle.on{fill:var(--seg)}
-#grid{width:160px;height:160px;border:1px solid var(--line);background:var(--card);display:block}
+#grid,#feat{width:160px;height:160px;border:1px solid var(--line);background:var(--card);display:block}
 .bar{display:grid;grid-template-columns:1.4em 1fr 4.5em;gap:8px;align-items:center;font-variant-numeric:tabular-nums;font-size:14px}
 .bar i{display:block;height:10px;background:var(--line);border-radius:2px}.bar.top i{background:var(--acc)}.bar span:last-child{text-align:right;color:var(--mute)}
 #status{min-height:1.5em;margin-top:10px}label{font-size:14px;color:var(--mute)}
@@ -28,50 +28,61 @@ select{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6
 </style>
 </head>
 <body><main>
-<h1>Approximate Tiny ViT digit pad</h1>
-<p>Draw one digit from 0 to 9. The page turns it into 16 × 16 pixels, cut into 16 patches of 4 × 4 (the transformer's tokens), and sends it to the Tiny Tapeout chip over UART. The chip's tiny Vision Transformer, built only from multiplexers, adders and piecewise-linear functions (no multipliers), answers with the digit, which also lights its 7-segment display. Without a chip, the page runs the same integer model itself.</p>
+<h1>Approximate Tiny MobileViT digit pad</h1>
+<p>Draw one digit from 0 to 9. The page turns it into 16 × 16 pixels and sends each 4 × 4 patch, with a one-pixel border (a 6 × 6 window), to the Tiny Tapeout chip over UART. The chip runs a tiny MobileViT: a 3 × 3 convolution with 4 channels finds local strokes, 2 × 2 OR-pooling turns each patch into a token of 16 features, and one attention layer combines the 16 tokens. It uses only multiplexers, adders, shifts and piecewise-linear functions, with no multipliers. The chip answers with the digit, which also lights its 7-segment display. Without a chip, the page runs the same integer model itself.</p>
 <div class="row">
 <div class="left">
 <canvas id="draw" width="384" height="384" aria-label="Drawing area"></canvas>
 <div class="btns"><button id="clear">Clear</button><button id="conn" class="main">Connect chip</button><button id="send" disabled>Send again</button></div>
 <div class="btns"><label>Link <select id="link"><option value="board">Demo board USB (RP2040)</option><option value="adapter">USB-UART adapter (PMOD)</option></select></label>
-<label id="baudl" hidden>Baud <select id="baud"><option value="57600">57600 (ui[2] = 0)</option><option value="9600">9600 (ui[2] = 1)</option></select></label></div>
+<label id="baudl" hidden>Baud <select id="baud"><option value="57600">57600 (10 MHz clock)</option><option value="115200">115200 (20 MHz clock)</option></select></label><label id="rtsl" hidden><input type="checkbox" id="rts"> RTS/CTS flow control</label></div>
 <div id="status" role="status"></div>
 </div>
 <div class="right">
 <div class="two">
 <div><h2>Chip display</h2><div class="disp"><svg id="seg" viewBox="0 0 66 104" role="img" aria-label="blank"></svg></div></div>
 <div><h2>Tokens sent (shade = attention)</h2><canvas id="grid" width="160" height="160"></canvas></div>
+<div><h2>Conv features (4 channels)</h2><canvas id="feat" width="160" height="160" aria-label="Local conv feature maps"></canvas></div>
 <div class="res"><span>Chip</span><b id="chip">–</b><span>Model</span><b id="model">–</b><span>Time</span><span id="time">–</span></div>
 </div>
 <div><h2>Class scores (logits of the model)</h2><div id="bars"></div></div>
-<div><h2>UART log</h2><pre id="log" aria-live="off"></pre><div class="note">One image = 10 passes (class 0 to 9) of a header byte and 37 bytes of 7 pixels.</div></div>
+<div><h2>UART log</h2><pre id="log" aria-live="off"></pre><div class="note">One image = 10 passes (class 0 to 9) of a header byte and 83 bytes of 7 pixels (each token's 6 × 6 window).</div></div>
 </div>
 </div>
 </main>
 <script>
 // WEIGHTS-BEGIN
-const Q = {"We":[[-2,-1,-1,1,-1,-2,-2,-2,1,0,-1,-2,3,2,3,2],[1,0,0,0,0,-1,1,1,-1,-1,1,3,-1,1,1,2],[3,3,3,3,1,1,1,2,-1,-1,-3,-1,-2,-2,0,-1],[-8,-3,1,3,-8,0,-1,2,-5,0,0,2,-1,0,1,0],[-3,1,2,2,-3,-6,-6,-3,1,0,0,-1,2,2,1,1],[-1,-1,0,0,1,1,1,1,0,2,1,-1,-8,-8,-8,-7],[-4,-3,-2,0,-4,-1,-1,1,-1,1,1,1,0,1,-1,-1],[1,1,3,1,-1,-3,-3,0,-1,-3,-2,-1,3,4,3,0],[-1,-1,-1,-1,0,1,1,0,3,2,2,2,2,1,0,-1],[-1,-2,-1,-1,2,1,0,0,3,5,5,2,1,0,0,0],[2,0,-1,-5,1,0,0,-7,1,-1,-6,0,1,-1,-3,-2],[1,-3,-4,-4,-3,-2,1,1,-1,2,2,3,0,0,-1,1],[-2,0,1,5,0,1,1,1,-1,-1,-1,0,-1,-2,0,2],[1,2,1,1,1,1,1,0,1,1,1,-2,0,0,0,-1],[0,0,0,-1,-1,-2,-2,-1,2,1,1,1,1,1,2,1],[0,0,1,1,1,1,2,2,1,3,3,3,0,0,1,-1]],"R":[[-1,-9,-1,-1,-2,-3,-4,-1,1,-4,1,-2,-5,2,6,-15],[-7,-3,1,0,-3,3,-6,-1,-3,3,1,-6,-7,0,-1,4],[2,1,-14,1,-3,1,4,-1,-16,0,2,4,-2,-1,-14,-16],[4,-2,-1,3,9,-3,0,1,3,-12,2,-4,6,3,-11,-16]],"C":[[-5,-3,0,-1,2,-1,-2,-2,-1,-1,0,-1,-12,0,-15,-4],[7,-5,-2,-5,3,2,1,-2,-3,1,4,-14,3,1,7,-4],[-1,4,-1,5,-2,-3,-7,-1,3,3,2,5,-6,-1,-2,-5],[-4,-1,-1,-1,-3,-1,3,-5,-6,-1,-5,-8,-7,-3,-4,-2]],"u":[4,4,-2,-2,-8,-2,4,1,-4,2,2,-1,2,4,0,4],"su":8,"M":[[1,-1,-4,8,-4,-4,-4,-2,-4,0,4,0,0,1,4,-2],[-2,1,-2,-2,-4,-8,1,4,-4,8,-2,0,4,0,-1,-4],[-1,4,0,1,2,2,-1,0,8,1,1,-2,-1,0,-8,-4],[2,-2,0,4,-4,-8,2,-2,4,-1,2,-4,-4,0,-4,8],[4,2,-8,1,0,0,4,-8,-2,0,4,-2,-1,2,-4,-4],[-8,4,-8,0,2,0,2,-2,-4,-2,2,-8,2,4,4,16],[2,-4,8,-1,0,8,4,1,4,0,1,1,1,-1,-8,2],[-4,-2,-2,-4,-1,-2,8,4,8,-4,4,2,8,-2,4,0]],"bv":[0,0,2,0,1,0,-2,1],"SS":4,"VS":3,"HK":8,"HMAX":15,"G":[[8,-1,0,8,-8,-4,1,-8],[8,0,4,1,8,-1,2,4],[-2,2,8,-4,0,-4,2,-4],[-2,-4,8,-2,-8,-4,0,4],[8,-2,2,-2,-1,8,-4,0],[1,-4,-8,-2,-8,-4,-1,2],[8,8,-1,-4,-1,-2,-8,-1],[-4,-8,4,16,4,2,4,0],[0,8,-2,2,-4,0,2,2],[0,-2,0,2,-2,8,-1,2]],"b":[-2,-1,0,1,2,-1,0,-1,1,1]};
+const Q = {"Wc":[[0,3,2,-4,-4,-4,0,0,0],[-1,-2,0,-3,-4,-1,-4,-2,2],[0,0,-4,-4,-4,-4,-2,-3,-3],[3,-4,0,3,-4,1,2,-4,2]],"bc":[-1,1,4,-4],"We":[[1,7,-1,5,-1,-2,-4,-2,-1,-1,0,2,1,0,-1,-2],[3,6,3,5,1,-1,-1,0,-1,-2,-2,1,-1,-1,-3,-1],[-5,-2,-5,-2,0,0,-3,-3,-1,-1,-3,-2,1,1,2,2],[-1,0,-1,0,-3,-2,1,0,-2,-3,-1,-1,-1,-2,2,0],[6,1,-6,-2,0,2,-1,-2,2,4,-2,-3,-3,-1,-1,-2],[4,2,3,-2,-2,-2,2,-1,-1,-3,1,-8,-1,-1,2,3],[3,0,2,-1,0,3,-2,-3,1,3,-2,-1,0,-2,1,2],[-1,0,0,-6,-3,1,0,0,-3,3,1,0,5,5,0,0],[0,-5,-3,-4,1,1,0,-2,-2,-2,-1,-2,0,0,2,2],[0,-7,0,-1,-2,0,-3,-1,-1,1,-1,1,-1,1,-2,-1],[-1,0,3,3,-3,-2,-1,0,-3,-3,1,-1,0,1,-1,-2],[-5,-3,0,-1,1,0,0,-1,1,1,1,1,4,3,5,5],[2,3,1,2,-3,-2,1,0,-1,-1,-1,-1,-1,0,-1,-2],[5,2,5,3,-4,-2,0,0,-1,0,-1,-1,-3,-2,0,1],[-2,-2,-3,-2,-1,-2,0,-1,-1,-3,0,0,3,3,2,3],[3,0,0,-2,-2,0,-1,2,-2,-1,-8,1,-1,0,-1,1]],"R":[[0,0,-7,0,-4,-3,0,-8,-4,3,-5,-13,4,1,-9,-7],[2,3,6,1,0,3,-4,-13,-6,2,-9,-13,-7,5,5,3],[-11,-10,-7,-8,1,-1,2,1,5,-7,6,-16,3,-7,-13,0],[-11,-15,-7,5,0,-2,-4,-12,-6,-2,-10,2,5,-13,-8,-5]],"C":[[-6,-1,4,4,-1,-4,0,-4,-1,-2,4,-8,-7,-5,-10,1],[-7,2,6,4,-1,0,-5,3,5,-5,0,-1,1,-3,-14,-1],[1,-8,-5,2,-14,2,0,-14,-7,3,2,-1,2,1,1,3],[0,-11,-2,-3,-3,-4,-2,0,-3,-3,1,-4,-2,0,3,-7]],"u":[-1,4,-1,1,0,-1,-8,2,4,-1,-2,2,-2,-1,4,0],"su":2,"M":[[-1,0,1,0,0,2,-4,1,-2,0,-4,8,-4,0,4,4],[-8,-4,-2,-4,-8,-2,0,8,4,4,0,-4,-1,-8,0,2],[8,-1,8,1,-4,8,2,0,-1,1,-1,0,4,-2,2,2],[-8,4,0,0,1,0,-1,2,8,0,2,1,-2,2,8,-1],[0,-1,8,8,2,-2,-2,8,-1,-2,-2,-4,-4,8,1,-8],[0,-4,8,-8,-2,0,-2,2,1,-8,4,1,1,-4,2,1],[-8,8,2,-1,4,2,-4,4,-16,4,4,4,-4,4,2,4],[-4,4,-8,1,2,0,1,-1,-4,1,1,-2,2,-4,4,-1]],"bv":[1,5,-4,-2,1,1,-1,3],"SS":4,"VS":3,"HK":8,"HMAX":15,"G":[[-4,4,2,4,16,-1,-1,-1],[8,8,-8,-4,-2,-2,-8,8],[-8,-1,-4,8,-2,-4,0,8],[-1,-1,4,-4,0,-8,4,16],[2,-1,0,-2,-4,16,2,4],[-8,-4,-2,-16,4,-4,0,-4],[-16,8,-4,-8,0,8,-2,-4],[8,-1,-8,4,4,-4,8,-2],[0,-2,8,2,-4,-4,-4,-4],[4,-2,2,-2,-4,2,8,-4]],"b":[1,3,-1,1,2,-1,2,-2,-3,0]};
 // WEIGHTS-END
 // BRIDGE-BEGIN
-const BRIDGE = "# MicroPython for the RP2040 on the Tiny Tapeout demo board: USB serial <-> chip UART.\n# ui[3] = RX of the chip (RP2040 GPIO12 = UART0 TX), uo[4] = TX of the chip (GPIO13 = UART0 RX).\n# The chip runs at 10 MHz, so its UART is 57600 baud (clock / 174).\n#\n# The web page (pad/index.html) and pad/send_digit.py paste this file into the\n# board's REPL themselves.  To run it by hand:  mpremote run pad/tt_bridge.py\n#\n# PC -> board:  \"V\" + 256 characters 0/1 (16 rows of 16 pixels, 1 = ink) + newline\n# board -> PC:  \"DIGIT n\", or \"VIT ERROR ...\" lines\nimport sys, time\nfrom machine import UART, Pin\n\ntry:\n    from ttboard.demoboard import DemoBoard\n    from ttboard.mode import RPMode\n    tt = DemoBoard.get()\n    tt.shuttle.tt_um_pe8sutd_tiny_vit_approx.enable()\n    tt.mode = RPMode.ASIC_RP_CONTROL\n    tt.ui_in.value = 0x08            # ui[3] idle high; ui[0] = 0: RX on ui[3]; ui[2] = 0: clk / 174\n    tt.clock_project_PWM(10_000_000)\n    tt.reset_project(True)\n    time.sleep_ms(10)\n    tt.reset_project(False)\nexcept Exception as e:\n    print(\"VIT ERROR setup:\", e)\n\nuart = UART(0, baudrate=57600, tx=Pin(12), rx=Pin(13), timeout=10)\n\n\ndef frame(bits):\n    \"\"\"Ten passes (class 0..9): header 1 | class << 1, then 37 bytes of 7 pixels << 1.\"\"\"\n    px = []\n    for t in range(16):                      # token = 4x4 patch, row by row\n        ty, tx = t // 4, t % 4\n        for k in range(16):\n            r, c = 4 * ty + k // 4, 4 * tx + k % 4\n            px.append(1 if bits[16 * r + c] == \"1\" else 0)\n    px += [0, 0, 0]\n    body = bytearray()\n    for n in range(0, 259, 7):\n        v = 0\n        for m in range(7):\n            v |= px[n + m] << (m + 1)\n        body.append(v)\n    out = bytearray()\n    for c in range(10):\n        out.append(1 | c << 1)\n        out.extend(body)\n    return out\n\n\nprint(\"VIT READY\")\nwhile True:\n    line = sys.stdin.readline().strip()\n    if not line.startswith(\"V\") or len(line) != 257:\n        continue\n    while uart.any():\n        uart.read()\n    uart.write(frame(line[1:]))      # 380 bytes: about 66 ms at 57600 baud\n    t0 = time.ticks_ms()\n    ans = None\n    while ans is None and time.ticks_diff(time.ticks_ms(), t0) < 2000:\n        b = uart.read(1)\n        # uo[4] is also display segment E: ignore the noise it makes between answers\n        if b and 0x30 <= b[0] <= 0x39:\n            ans = b[0] - 0x30\n    print(\"DIGIT %d\" % ans if ans is not None else \"VIT ERROR no answer from the chip\")\n";
+const BRIDGE = "# MicroPython for the RP2040 on the Tiny Tapeout demo board: USB serial <-> chip UART.\n# ui[3] = RX of the chip (RP2040 GPIO12 = UART0 TX), uo[4] = TX of the chip (GPIO13 = UART0 RX).\n# The chip runs at 10 MHz, so its UART is 57600 baud (clock / 174).\n#\n# The web page (pad/index.html) and pad/send_digit.py paste this file into the\n# board's REPL themselves.  To run it by hand:  mpremote run pad/tt_bridge.py\n#\n# PC -> board:  \"V\" + 256 characters 0/1 (16 rows of 16 pixels, 1 = ink) + newline\n# board -> PC:  \"DIGIT n\", or \"VIT ERROR ...\" lines\nimport sys, time\nfrom machine import UART, Pin\n\ntry:\n    from ttboard.demoboard import DemoBoard\n    from ttboard.mode import RPMode\n    tt = DemoBoard.get()\n    tt.shuttle.tt_um_pe8sutd_mobilevit_approx.enable()\n    tt.mode = RPMode.ASIC_RP_CONTROL\n    tt.ui_in.value = 0x08            # ui[3] idle high; ui[0] = 0: RX on ui[3]; clk / 174 = 57600 baud\n    tt.clock_project_PWM(10_000_000)\n    tt.reset_project(True)\n    time.sleep_ms(10)\n    tt.reset_project(False)\nexcept Exception as e:\n    print(\"VIT ERROR setup:\", e)\n\nuart = UART(0, baudrate=57600, tx=Pin(12), rx=Pin(13), timeout=10)\n\n\ndef frame(bits):\n    \"\"\"Ten passes (class 0..9): header 1 | class << 1, then 83 bytes of 7 pixels << 1.\n    Each token is the 6x6 window around a 4x4 patch (zero outside the image), row by row.\"\"\"\n    px = []\n    for t in range(16):\n        ty, tx = t // 4, t % 4\n        for wy in range(6):\n            for wx in range(6):\n                r, c = 4 * ty - 1 + wy, 4 * tx - 1 + wx\n                px.append(1 if 0 <= r < 16 and 0 <= c < 16 and bits[16 * r + c] == \"1\" else 0)\n    px += [0] * 5\n    body = bytearray()\n    for n in range(0, 581, 7):\n        v = 0\n        for m in range(7):\n            v |= px[n + m] << (m + 1)\n        body.append(v)\n    out = bytearray()\n    for c in range(10):\n        out.append(1 | c << 1)\n        out.extend(body)\n    return out\n\n\nprint(\"VIT READY\")\nwhile True:\n    line = sys.stdin.readline().strip()\n    if not line.startswith(\"V\") or len(line) != 257:\n        continue\n    while uart.any():\n        uart.read()\n    uart.write(frame(line[1:]))      # 840 bytes: about 146 ms at 57600 baud\n    t0 = time.ticks_ms()\n    ans = None\n    while ans is None and time.ticks_diff(time.ticks_ms(), t0) < 2000:\n        b = uart.read(1)\n        # uo[4] is also display segment E: ignore the noise it makes between answers\n        if b and 0x30 <= b[0] <= 0x39:\n            ans = b[0] - 0x30\n    print(\"DIGIT %d\" % ans if ans is not None else \"VIT ERROR no answer from the chip\")\n";
 // BRIDGE-END
 
 // ---- exact integer model of the approximate chip (model/golden.py) ---------------------
 // multiplexer "multiplies" (1-bit pixels, power-of-two weights), PWL activation, PWL 2^x softmax
-function tokens(img) {          // 16 tokens (4x4 patches, row by row) x 16 pixels
+function windows(img) {         // 16 tokens (4x4 patches, row by row) x their 6x6 window (36 pixels)
   const t = [];
   for (let ty = 0; ty < 4; ty++) for (let tx = 0; tx < 4; tx++) {
-    const p = []; for (let k = 0; k < 16; k++) p.push(img[4 * ty + (k >> 2)][4 * tx + (k & 3)]); t.push(p); }
+    const p = []; for (let wy = 0; wy < 6; wy++) for (let wx = 0; wx < 6; wx++) {
+      const r = 4 * ty - 1 + wy, c = 4 * tx - 1 + wx; p.push(r >= 0 && r < 16 && c >= 0 && c < 16 ? img[r][c] : 0); }
+    t.push(p); }
   return t;
 }
+// local representation: 3x3 conv (pixel ? Wc : 0, a mux), sgn perceptron, 2x2 OR pool -> 16 features
+function local(img, q) {
+  return windows(img).map(w => { const f = new Array(16).fill(0);
+    for (let k = 0; k < 4; k++) for (let oy = 0; oy < 4; oy++) for (let ox = 0; ox < 4; ox++) {
+      let a = q.bc[k]; for (let dy = 0; dy < 3; dy++) for (let dx = 0; dx < 3; dx++) if (w[6 * (oy + dy) + ox + dx]) a += q.Wc[k][3 * dy + dx];
+      if (a > 0) f[4 * k + 2 * (oy >> 1) + (ox >> 1)] = 1; }
+    return f; });
+}
 function forward(img, q) {
-  const T = tokens(img), s = [], v = [];
+  const T = local(img, q), s = [], v = [];
   for (let t = 0; t < 16; t++) {
     const h = [];
     for (let j = 0; j < 16; j++) {
       let e = q.R[t >> 2][j] + q.C[t & 3][j];
-      for (let k = 0; k < 16; k++) if (T[t][k]) e += q.We[j][k];           // pixel ? We : 0  (a mux)
+      for (let k = 0; k < 16; k++) if (T[t][k]) e += q.We[j][k];           // feature ? We : 0  (a mux)
       h.push(e < 0 ? 0 : e < q.HK ? e : Math.min(q.HMAX, q.HK + ((e - q.HK) >> 2)));   // PWL activation
     }
     let sc = q.su; for (let j = 0; j < 16; j++) sc += q.u[j] * h[j];       // u = +-2^k: a shift
@@ -84,12 +95,12 @@ function forward(img, q) {
       if (s[t] & 1) z += z >> 1; L += z * (1 << (s[t] >> 1)); }
     return L; });
   const w = s.map(x => (1 << (x >> 1)) * (x & 1 ? 1.5 : 1));
-  return { s, w, logits, digit: logits.indexOf(Math.max(...logits)) };
+  return { s, w, feat: T, logits, digit: logits.indexOf(Math.max(...logits)) };
 }
-// ---- UART frame: 10 passes of header (1 | class << 1) + 37 bytes of 7 pixels << 1 -------
+// ---- UART frame: 10 passes of header (1 | class << 1) + 83 bytes of 7 pixels << 1 -------
 function frame(img) {
-  const px = tokens(img).flat().concat([0, 0, 0]), body = [];
-  for (let n = 0; n < 259; n += 7) { let b = 0; for (let m = 0; m < 7; m++) b |= px[n + m] << (m + 1); body.push(b); }
+  const px = windows(img).flat().concat([0, 0, 0, 0, 0]), body = [];
+  for (let n = 0; n < 581; n += 7) { let b = 0; for (let m = 0; m < 7; m++) b |= px[n + m] << (m + 1); body.push(b); }
   const out = []; for (let c = 0; c < 10; c++) out.push(1 | c << 1, ...body);
   return new Uint8Array(out);
 }
@@ -120,7 +131,7 @@ function rasterise(strokes) {
     let sum = 0, n = 0; for (let y = lo(r); y < hi(r); y++) for (let x = lo(c); x < hi(c); x++) { sum += a[y][x]; n++; }
     return sum / n > 0.35 ? 1 : 0; }));
 }
-if (typeof module !== "undefined") module.exports = { Q, forward, frame, rasterise, tokens };
+if (typeof module !== "undefined") module.exports = { Q, forward, frame, rasterise, windows, local };
 
 if (typeof document !== "undefined") {
   const $ = id => document.getElementById(id), css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -148,15 +159,23 @@ if (typeof document !== "undefined") {
     if (im) { g.fillStyle = css("--ink"); im.forEach((r, y) => r.forEach((v, x) => v && g.fillRect(x * 10 + 1, y * 10 + 1, 8, 8))); }
     g.strokeStyle = css("--line"); g.lineWidth = 1; g.beginPath(); for (let i = 1; i < 4; i++) { g.moveTo(i * 40 + .5, 0); g.lineTo(i * 40 + .5, 160); g.moveTo(0, i * 40 + .5); g.lineTo(160, i * 40 + .5); } g.stroke();
   }
+  function feats(F) {             // 4 channels as 2x2 panels of the 8x8 OR-pooled map
+    const g = $("feat").getContext("2d"); g.clearRect(0, 0, 160, 160);
+    if (F) { g.fillStyle = css("--acc");
+      for (let t = 0; t < 16; t++) for (let f = 0; f < 16; f++) if (F[t][f]) {
+        const k = f >> 2, y = 2 * (t >> 2) + (f >> 1 & 1), x = 2 * (t & 3) + (f & 1);
+        g.fillRect((k & 1) * 80 + x * 10 + 1, (k >> 1) * 80 + y * 10 + 1, 8, 8); } }
+    g.strokeStyle = css("--line"); g.lineWidth = 1; g.beginPath(); g.moveTo(80.5, 0); g.lineTo(80.5, 160); g.moveTo(0, 80.5); g.lineTo(160, 80.5); g.stroke();
+  }
   function bars(lg) {
     const hi = lg ? Math.max(...lg) : 1, lo = lg ? Math.min(...lg) : 0;
     $("bars").innerHTML = Array.from({ length: 10 }, (_, d) => `<div class="bar${lg && lg.indexOf(hi) === d ? " top" : ""}"><span>${d}</span><i style="width:${lg ? 2 + 98 * (lg[d] - lo) / (hi - lo || 1) : 0}%"></i><span>${lg ? lg[d] : ""}</span></div>`).join("");
   }
   async function recognise() {
     img = rasterise(strokes); if (!img) return;
-    const r = forward(img, Q); grid(img, r.s); bars(r.logits); $("model").textContent = r.digit; expect = r.digit;
+    const r = forward(img, Q); grid(img, r.s); feats(r.feat); bars(r.logits); $("model").textContent = r.digit; expect = r.digit;
     const f = frame(img);
-    log(`> pass 0: ${hex(f.slice(0, 38))}`); log(`> passes 1..9: same pixels, headers ${hex([3, 5, 7, 9, 11, 13, 15, 17, 19])} (${f.length} bytes)`);
+    log(`> pass 0: ${hex(f.slice(0, 84))}`); log(`> passes 1..9: same pixels, headers ${hex([3, 5, 7, 9, 11, 13, 15, 17, 19])} (${f.length} bytes)`);
     if (writer) { show(null, true); $("chip").textContent = "…"; t0 = performance.now(); await send(f); say(`Sent. The model expects ${r.digit}; waiting for the chip.`); }
     else { dp = !dp; show(r.digit); $("chip").textContent = "–"; say(`No chip connected: model result ${r.digit}.`); }
   }
@@ -164,9 +183,9 @@ if (typeof document !== "undefined") {
   cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); clearTimeout(timer); cur = [at(e)]; strokes.push(cur); paint(); };
   cv.onpointermove = e => { if (cur) { cur.push(at(e)); paint(); } };
   cv.onpointerup = cv.onpointercancel = () => { cur = null; timer = setTimeout(recognise, 450); };
-  $("clear").onclick = () => { clearTimeout(timer); strokes = []; img = null; paint(); show(null); bars(null); grid(null); $("model").textContent = $("chip").textContent = $("time").textContent = "–"; say(""); };
+  $("clear").onclick = () => { clearTimeout(timer); strokes = []; img = null; paint(); show(null); bars(null); grid(null); feats(null); $("model").textContent = $("chip").textContent = $("time").textContent = "–"; say(""); };
   $("send").onclick = () => img ? recognise() : say("Draw a digit first.");
-  $("link").onchange = () => $("baudl").hidden = $("link").value !== "adapter";
+  $("link").onchange = () => { $("baudl").hidden = $("rtsl").hidden = $("link").value !== "adapter"; };
   const enc = new TextEncoder();
   let board = false, ready = null;
   async function send(f) {
@@ -178,7 +197,7 @@ if (typeof document !== "undefined") {
   $("conn").onclick = async () => {
     if (!navigator.serial) return say("Web Serial is not available here. Open pad/index.html from the project repository in Chrome or Edge on a computer.");
     board = $("link").value === "board";
-    try { port = await navigator.serial.requestPort(); await port.open({ baudRate: board ? 115200 : +$("baud").value }); }
+    try { port = await navigator.serial.requestPort(); await port.open(board ? { baudRate: 115200 } : { baudRate: +$("baud").value, flowControl: $("rts").checked ? "hardware" : "none" }); }
     catch (e) { return say("Not connected: " + e.message + " (inside an embedded preview, open pad/index.html from the repository instead)."); }
     writer = port.writable.getWriter(); $("conn").disabled = true; $("conn").textContent = "Connected";
     const rd = port.readable.getReader(), dec = new TextDecoder(); let buf = "";
@@ -199,10 +218,10 @@ if (typeof document !== "undefined") {
       if (await ok === "timeout") return say("The board did not start the bridge. Is it a Tiny Tapeout demo board with its MicroPython firmware?");
       log("< VIT READY (bridge running, chip UART at 57600 baud)");
     }
-    $("send").disabled = false; say("Connected. Draw a digit." + (board ? "" : ` Set ui[0] = 1 and ui[2] = ${$("baud").value === "9600" ? 1 : 0}.`));
+    $("send").disabled = false; say("Connected. Draw a digit." + (board ? "" : ` Set ui[0] = 1` + ($("rts").checked ? " and ui[1] = 1." : ".")));
   };
-  paint(); bars(null); grid(null); show(null);
-  matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => { paint(); grid(img, img ? forward(img, Q).s : null); });
+  paint(); bars(null); grid(null); feats(null); show(null);
+  matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => { paint(); const r = img ? forward(img, Q) : null; grid(img, r ? r.s : null); feats(r ? r.feat : null); });
 }
 </script>
 </body></html>

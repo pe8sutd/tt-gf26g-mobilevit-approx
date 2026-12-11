@@ -29,7 +29,7 @@ pinout:
   # Inputs
   ui[0]: "RX_SEL (0 = USB UART on ui[3], 1 = PMOD UART on uio[2])"
   ui[1]: "FLOW_EN (1 = wait for CTS on uio[0] before answering)"
-  ui[2]: "SLOW (0 = clk/174: 57600 baud at 10 MHz, 1 = clk/1042: 9600 baud)"
+  ui[2]: ""
   ui[3]: "UART RX (from RP2040 USB bridge)"
   ui[4]: ""
   ui[5]: ""

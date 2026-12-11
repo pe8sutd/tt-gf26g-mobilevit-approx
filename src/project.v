@@ -10,7 +10,7 @@
  *
  * UART pins (Tiny Tapeout pinout spec):
  *   UART to USB (demo board RP2040):  ui[3] = RX, uo[4] = TX
- *   57600 baud at a 10 MHz clock (clock / 174), 8N1; ui[2] = 1: 9600 baud (clock / 1042)
+ *   57600 baud at a 10 MHz clock (clock / 174), 8N1
  *   UART PMOD, top row of uio:        uio[0] = CTS (in), uio[1] = TXD, uio[2] = RXD, uio[3] = RTS (out)
  */
 `default_nettype none
@@ -27,7 +27,6 @@ module tt_um_pe8sutd_mobilevit_approx (
 );
     wire sel_pmod = ui_in[0];            // 0: RX from ui[3] (USB), 1: RX from uio[2] (PMOD)
     wire flow_en  = ui_in[1];            // 1: wait for CTS (uio[0] low) before sending
-    wire slow     = ui_in[2];            // 1: 9600 baud at 10 MHz
     wire rxd      = sel_pmod ? uio_in[2] : ui_in[3];
     wire cts_n    = uio_in[0];
 
@@ -38,7 +37,7 @@ module tt_um_pe8sutd_mobilevit_approx (
     wire       tx_go;
 
     uart_rx_tx u_uart (
-        .clk(clk), .rst_n(rst_n), .slow(slow), .rxd(rxd), .txd(txd), .tx_busy(tx_busy),
+        .clk(clk), .rst_n(rst_n), .rxd(rxd), .txd(txd), .tx_busy(tx_busy),
         .rx_bit(rx_bit), .rx_stb(rx_stb), .rx_idx(rx_idx), .rx_busy(rx_busy),
         .tx_start(tx_go), .tx_digit(digit)
     );
@@ -100,5 +99,5 @@ module tt_um_pe8sutd_mobilevit_approx (
     assign uio_out = {digit, rts_n, 1'b0, txd, 1'b0};
     assign uio_oe  = 8'b1111_1010;
 
-    wire _unused = &{ena, ui_in[7:4], uio_in[7:3], uio_in[1], 1'b0};
+    wire _unused = &{ena, ui_in[7:4], ui_in[2], uio_in[7:3], uio_in[1], 1'b0};
 endmodule

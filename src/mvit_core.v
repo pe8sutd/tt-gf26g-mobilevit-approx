@@ -21,7 +21,7 @@
  *
  * One class is scored per pass over the image: the PC sends the drawing ten
  * times (class 0..9), so there is no divider and no attention-sum register.
- * Only the window of the current token is stored.
+ * Only the window of the current token is stored, written in place.
  *
  * Schedule per token: the conv takes 4 channels x 16 positions x 9 taps = 576
  * clocks, then the transformer works in slots of 18 clocks: while the
@@ -50,17 +50,17 @@ module mvit_core (
     localparam HMAX = 15;  // PWL activation ceiling
     localparam WEB = 4;   // embedding weight bits
     localparam PB  = 5;   // position embedding bits
-    localparam BB  = 5;   // bias bits
+    localparam BB  = 4;   // bias bits
     localparam BCB = 3;   // class bias bits
-    localparam HAW = 7;   // embedding sum bits (-53..23)
-    localparam ACW = 12;   // MAC accumulator bits
+    localparam HAW = 7;   // embedding sum bits (-44..24)
+    localparam ACW = 13;   // MAC accumulator bits
     localparam ZW  = 11;   // z' = 1.5 (b + G.v) bits
     localparam LW  = 19;   // logit bits
     localparam HWB = 4;   // bits of h
     localparam KMX = 4;   // largest power-of-two shift
     localparam CWB = 3;   // conv weight bits
-    localparam CBB = 3;   // conv bias bits
-    localparam CAW = 5;   // conv sum bits
+    localparam CBB = 4;   // conv bias bits
+    localparam CAW = 6;   // conv sum bits
     // END parameters
 
     localparam SL = 18;                          // clocks per slot
@@ -71,8 +71,7 @@ module mvit_core (
     reg         pass_on;          // pixels of a pass are coming
     reg  [5:0]  kp;               // pixel of the window being received, 0..35
     reg  [3:0]  tin;              // token being received
-    reg  [35:0] inbuf;            // window being received
-    reg  [35:0] wbuf;             // window being convolved
+    reg  [35:0] wbuf;             // window: written by address, read by the conv
     reg  [15:0] pbuf;             // its 16 binary features (the token)
     reg         cv_on;            // convolving
     reg  [1:0]  ck;               // conv channel
@@ -179,9 +178,12 @@ module mvit_core (
 
     always @(posedge clk) begin
         // data registers: no reset needed
-        if (pix_ok) inbuf <= {pix, inbuf[35:1]};
+        // The window is written in place.  The conv visits positions row by row
+        // (4 channels x 9 taps each), so the row oy is read during clocks
+        // 144 oy .. 144 oy + 143, and its first pixel (6 oy) is only overwritten
+        // by the next token after (6 oy + 1) UART bit times (>= 174 clocks each).
+        if (pix_ok) wbuf[kp] <= pix;
         if (tok_load) begin
-            wbuf <= {pix, inbuf[35:1]};
             tok  <= tin;
             pbuf <= 16'd0;
         end else if (cv_on) begin
@@ -226,15 +228,15 @@ module mvit_core (
                 cv_on <= 1'b1;
                 ck <= 2'd0; cp <= 4'd0; dy <= 2'd0; dx <= 2'd0;
             end else if (cv_on) begin
-                // tap (dx fastest, then dy), then position, then channel
+                // tap (dx fastest, then dy), then channel, then position
                 if (dx != 2'd2) dx <= dx + 2'd1;
                 else begin
                     dx <= 2'd0;
                     if (dy != 2'd2) dy <= dy + 2'd1;
                     else begin
                         dy <= 2'd0;
-                        cp <= cp + 4'd1;
-                        if (cp == 4'hf) ck <= ck + 2'd1;
+                        ck <= ck + 2'd1;
+                        if (ck == 2'd3) cp <= cp + 4'd1;
                     end
                 end
             end
@@ -319,5 +321,5 @@ module mvit_core (
             end
         end
     end
-    wire _unused = &{inbuf[0], vi[3], pxc[4], sum[0], zsum[0], 1'b0};
+    wire _unused = &{vi[3], pxc[4], sum[0], zsum[0], 1'b0};
 endmodule
